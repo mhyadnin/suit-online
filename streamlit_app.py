@@ -1,4 +1,5 @@
 """Suit online versi Streamlit. Jalankan: streamlit run streamlit_app.py"""
+import secrets
 import threading
 import time
 import uuid
@@ -36,14 +37,60 @@ def leave(code: str, pid: str) -> None:
     with lock:
         last_seen.pop((code, pid), None)
         game.leave_room(code, pid)
+    st.session_state.pop('robot', None)
     st.query_params.clear()
 
 
-def pick(code: str, pid: str, move: str, round_no: int) -> None:
+def pick(code: str, pid: str, round_no: int, move: str) -> None:
     with lock:
         room = game.rooms.get(code)
         if room:
             room.choose(pid, move, round_no)
+
+
+def pick_vs_robot(move: str) -> None:
+    robot = st.session_state.robot
+    # robot memilih acak, tidak melihat pilihan pemain
+    theirs = secrets.choice(list(game.MOVES))
+    outcome = game.judge(move, theirs)
+    if outcome == 1:
+        robot['you'] += 1
+    elif outcome == -1:
+        robot['bot'] += 1
+    robot['last'] = (move, theirs)
+    robot['round'] += 1
+
+
+def show_result(mine: str, theirs: str) -> None:
+    text = {1: 'Kamu menang! 🎉', -1: 'Kamu kalah 😢', 0: 'Seri 🤝'}
+    with st.container(border=True):
+        st.caption('Hasil ronde terakhir')
+        st.header(f'{game.MOVES[mine]}  vs  {game.MOVES[theirs]}', anchor=False)
+        st.write(text[game.judge(mine, theirs)])
+
+
+def move_buttons(prefix: str, on_click, args: tuple = (), disabled: bool = False) -> None:
+    for column, (move, icon) in zip(st.columns(3), game.MOVES.items()):
+        column.button(
+            f'{icon} {move}',
+            key=f'{prefix}-{move}',  # prefix berisi nomor ronde, klik basi tidak berlaku
+            on_click=on_click,
+            args=(*args, move),
+            disabled=disabled,
+            width='stretch',
+        )
+
+
+def robot_board() -> None:
+    """Permainan sementara selama belum ada lawan. Skornya terpisah dari room."""
+    robot = st.session_state.setdefault('robot', {'you': 0, 'bot': 0, 'last': None, 'round': 1})
+    st.info('Menunggu lawan… Sementara itu kamu main lawan robot 🤖. '
+            'Kalau teman masuk lewat alamat atau kode room ini, otomatis ganti lawan.')
+    st.subheader(f"Kamu {robot['you']}  -  {robot['bot']} Robot", anchor=False)
+    if robot['last']:
+        show_result(*robot['last'])
+    st.write('Pilih satu')
+    move_buttons(f"robot-{robot['round']}", pick_vs_robot)
 
 
 @st.fragment(run_every=1)
@@ -66,18 +113,14 @@ def board(code: str, pid: str) -> None:
         st.warning('Room penuh. Halaman ini mencoba lagi otomatis.')
         return
     if opponent is None:
-        st.info('Menunggu lawan… Kirim alamat halaman ini atau kode room ke temanmu.')
+        robot_board()
         return
 
-    st.subheader(f'Kamu {score[0]}  -  {score[1]} Lawan')
+    st.success('Lawanmu pemain asli.')
+    st.subheader(f'Kamu {score[0]}  -  {score[1]} Lawan', anchor=False)
 
     if result:
-        mine, theirs = result[pid], result[opponent]
-        text = {1: 'Kamu menang! 🎉', -1: 'Kamu kalah 😢', 0: 'Seri 🤝'}
-        with st.container(border=True):
-            st.caption('Hasil ronde terakhir')
-            st.header(f'{game.MOVES[mine]}  vs  {game.MOVES[theirs]}')
-            st.write(text[game.judge(mine, theirs)])
+        show_result(result[pid], result[opponent])
 
     if chosen:
         st.write(f'Kamu memilih {chosen}. Menunggu lawan…')
@@ -86,15 +129,7 @@ def board(code: str, pid: str) -> None:
     else:
         st.write('Pilih satu')
 
-    for column, (move, icon) in zip(st.columns(3), game.MOVES.items()):
-        column.button(
-            f'{icon} {move}',
-            key=f'{move}-{round_no}',  # klik dari ronde lama otomatis tidak berlaku
-            on_click=pick,
-            args=(code, pid, move, round_no),
-            disabled=chosen is not None,
-            width='stretch',
-        )
+    move_buttons(f'room-{round_no}', pick, (code, pid, round_no), disabled=chosen is not None)
 
 
 st.set_page_config(page_title='Suit Online', page_icon='✊')
@@ -113,6 +148,7 @@ else:
         st.error('Kode room tidak valid.')
     st.button('Buat room baru', type='primary', width='stretch',
               on_click=lambda: open_room(game.new_code()))
+    st.caption('Belum ada teman? Buat room, robot menemani sampai ada yang gabung.')
     with st.form('join'):
         typed = st.text_input('Punya kode room?', max_chars=6).strip().upper()
         if st.form_submit_button('Gabung'):
